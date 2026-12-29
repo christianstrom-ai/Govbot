@@ -277,10 +277,16 @@ def discover_api_base(frontend: str) -> str:
         env_js = http_get(urllib.parse.urljoin(frontend, "env.js")).decode("utf-8", "replace")
     except CollectorError:
         return DEFAULT_API
-    match = API_URL_RE.search(env_js)
-    if not match:
+    api = None
+    for line in env_js.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("//"):
+            continue
+        match = API_URL_RE.search(stripped)
+        if match:
+            api = match.group(1)
+    if not api or not api.startswith("https://"):
         return DEFAULT_API
-    api = match.group(1)
     if not api.endswith("/"):
         api += "/"
     return api
