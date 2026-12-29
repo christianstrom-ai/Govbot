@@ -9,14 +9,15 @@ on:
       - "scripts/probe_diary.py"
       - "scripts/probe_connect.sh"
       - "scripts/probe_warp.sh"
+      - "scripts/probe_proxies.sh"
 
 permissions:
   contents: read
 
 jobs:
-  warp:
+  proxies:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe diary through Cloudflare WARP
-        run: bash scripts/probe_warp.sh
+      - name: Probe fetch paths to the diary
+        run: bash scripts/probe_proxies.sh
