@@ -1,0 +1,15 @@
+name: Probe diary
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Probe public diary
+        run: python3 scripts/probe_diary.py
