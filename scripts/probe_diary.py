@@ -5,16 +5,44 @@ from __future__ import annotations
 
 import json
 import re
+import socket
 import ssl
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date, timedelta
 
-FRONTEND = "https://webbdiarium.mprt.se/"
-API = "https://webbdiarium.mediemyndigheten.se:8443/api/"
+FRONTEND_CANDIDATES = [
+    "https://webbdiarium.mprt.se/",
+    "https://webbdiarium.mediemyndigheten.se/",
+]
+API_CANDIDATES = [
+    "https://webbdiarium.mediemyndigheten.se:8443/api/",
+    "https://webbdiarium.mprt.se:8443/api/",
+]
 UA = "Mozilla/5.0 (compatible; GovbotProbe/1.0)"
+
+
+def dns_report(host: str) -> None:
+    print(f"--- DNS {host} ---")
+    for family, label in ((socket.AF_INET, "A"), (socket.AF_INET6, "AAAA")):
+        try:
+            infos = socket.getaddrinfo(host, 443, family, socket.SOCK_STREAM)
+            addrs = sorted({item[4][0] for item in infos})
+            print(label, addrs)
+        except Exception as e:
+            print(label, type(e).__name__, e)
+
+
+def force_ipv4() -> None:
+    orig = socket.getaddrinfo
+
+    def ipv4_only(host, port, family=0, type=0, proto=0, flags=0):
+        return orig(host, port, socket.AF_INET, type, proto, flags)
+
+    socket.getaddrinfo = ipv4_only  # type: ignore[assignment]
 
 
 def fetch(url: str, data: bytes | None = None, headers: dict | None = None, timeout: int = 60):
@@ -30,27 +58,73 @@ def fetch(url: str, data: bytes | None = None, headers: dict | None = None, time
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers), e.read(), url
     except Exception as e:
-        return None, {}, str(e).encode(), url
+        return None, {}, f"{type(e).__name__}: {e}".encode(), url
+
+
+def curl(url: str) -> None:
+    print(f"--- curl {url} ---")
+    try:
+        out = subprocess.run(
+            ["curl", "-4", "-sS", "-D", "-", "-o", "/tmp/curl-body", "--max-time", "25", "-A", UA, url],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        print("exit", out.returncode)
+        print(out.stdout[:800])
+        print(out.stderr[:400])
+        try:
+            with open("/tmp/curl-body", "rb") as f:
+                body = f.read(300)
+            print("body", body[:300])
+        except FileNotFoundError:
+            pass
+    except Exception as e:
+        print("curl failed", e)
 
 
 def main() -> int:
-    print("=== frontend ===")
-    status, headers, body, final = fetch(FRONTEND)
-    print("status", status, "final", final, "len", len(body) if isinstance(body, (bytes, bytearray)) else body)
-    if status != 200:
-        print(body[:500])
+    print("=== diagnostics ===")
+    for host in [
+        "webbdiarium.mprt.se",
+        "webbdiarium.mediemyndigheten.se",
+        "github.com",
+    ]:
+        dns_report(host)
+    for url in FRONTEND_CANDIDATES + API_CANDIDATES:
+        curl(url)
+
+    print("=== python default stack ===")
+    for url in FRONTEND_CANDIDATES + API_CANDIDATES:
+        status, headers, body, final = fetch(url, timeout=25)
+        print(url, "status", status, "len", len(body), "err/body", body[:180])
+
+    print("=== python forced IPv4 ===")
+    force_ipv4()
+    frontend_html = None
+    frontend_base = None
+    for url in FRONTEND_CANDIDATES:
+        status, headers, body, final = fetch(url, timeout=30)
+        print(url, "status", status, "final", final, "len", len(body) if isinstance(body, (bytes, bytearray)) else body)
+        if status == 200 and isinstance(body, (bytes, bytearray)) and b"<" in body[:200]:
+            frontend_html = body.decode("utf-8", "replace")
+            frontend_base = final
+            break
+        print(body[:300])
+
+    if not frontend_html:
+        print("frontend unreachable even over IPv4")
         return 1
-    html = body.decode("utf-8", "replace")
-    print(html[:2000])
-    scripts = re.findall(r'src=["\']([^"\']*main\.[^"\']+\.js)["\']', html)
+
+    print(frontend_html[:2000])
+    scripts = re.findall(r'src=["\']([^"\']*main\.[^"\']+\.js)["\']', frontend_html)
     print("main scripts", scripts)
     if not scripts:
-        scripts = re.findall(r'src=["\']([^"\']+\.js)["\']', html)
+        scripts = re.findall(r'src=["\']([^"\']+\.js)["\']', frontend_html)
         print("all scripts", scripts)
     if not scripts:
         return 1
-    main_src = scripts[0]
-    main_url = urllib.parse.urljoin(FRONTEND, main_src)
+    main_url = urllib.parse.urljoin(frontend_base, scripts[0])
     print("=== main.js", main_url, "===")
     status, headers, body, final = fetch(main_url)
     print("status", status, "len", len(body))
@@ -64,7 +138,6 @@ def main() -> int:
         token_m = re.search(r'getToken\s*=\s*function\s*\(\)\s*\{\s*return\s*"token=([^"]+)"', js)
     print("token found", bool(token_m), "len", len(token_m.group(1)) if token_m else 0)
 
-    # Angular routes and case-related strings
     paths = sorted(set(re.findall(r'path:"([^"]*)"', js)))
     print("router paths:", paths)
     for pat in [
@@ -72,15 +145,13 @@ def main() -> int:
         r'.{0,60}Recno.{0,60}',
         r'.{0,60}casedetail.{0,60}',
         r'.{0,60}CaseNumber.{0,60}',
-        r'routerLink[^,]{0,80}',
         r'navigate\([^)]{0,80}\)',
     ]:
         hits = re.findall(pat, js, flags=re.I)
         print(f"--- hits for {pat!r}: {len(hits)} ---")
-        for h in hits[:25]:
-            print(h.replace("\n", " ")[:200])
+        for h in hits[:30]:
+            print(h.replace("\n", " ")[:220])
 
-    # Also dump nearby getToken
     idx = js.find("getToken")
     print("getToken context:", js[max(0, idx - 40) : idx + 120] if idx >= 0 else "missing")
 
@@ -89,6 +160,18 @@ def main() -> int:
     token = token_m.group(1)
     q = urllib.parse.urlencode({"token": token})
 
+    api = None
+    for candidate in API_CANDIDATES:
+        status, headers, body, final = fetch(candidate, timeout=25)
+        print("API probe", candidate, status, body[:120])
+        # even 404 means the host is reachable
+        if status is not None:
+            api = candidate
+            break
+    if not api:
+        print("API unreachable")
+        return 1
+
     today = date.today()
     from_d = today - timedelta(days=10)
     payload = {
@@ -96,9 +179,9 @@ def main() -> int:
         "FromDate": f"{from_d.year}/{from_d.month}/{from_d.day}",
         "ToDate": f"{today.year}/{today.month}/{today.day}",
     }
-    print("=== POST case ===", payload)
+    print("=== POST case ===", payload, "api", api)
     status, headers, body, final = fetch(
-        API + "case?" + q,
+        api + "case?" + q,
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json", "Accept": "application/json"},
     )
@@ -112,15 +195,15 @@ def main() -> int:
         print(body[:1000])
         return 1
     print("first keys", sorted(cases[0].keys()))
-    print("first case", json.dumps(cases[0], ensure_ascii=False)[:2000])
+    print("first case", json.dumps(cases[0], ensure_ascii=False)[:2500])
     recno = cases[0].get("Recno")
     print("=== GET case/Recno ===", recno)
-    status, headers, body, final = fetch(API + f"case/{recno}?" + q, headers={"Accept": "application/json"})
+    status, headers, body, final = fetch(api + f"case/{recno}?" + q, headers={"Accept": "application/json"})
     print("status", status, "len", len(body))
     detail = json.loads(body) if status == 200 else None
     if detail:
         print("detail keys", sorted(detail.keys()) if isinstance(detail, dict) else type(detail))
-        print(json.dumps(detail, ensure_ascii=False)[:3000])
+        print(json.dumps(detail, ensure_ascii=False)[:3500])
         docs = detail.get("CaseDocuments") if isinstance(detail, dict) else None
         print("CaseDocuments", json.dumps(docs, ensure_ascii=False)[:1500] if docs is not None else None)
         if docs:
@@ -131,30 +214,29 @@ def main() -> int:
             print("doc0", doc0, "doc_recno", doc_recno)
             if doc_recno:
                 status, headers, body, final = fetch(
-                    API + f"document/{doc_recno}?" + q, headers={"Accept": "application/json"}
+                    api + f"document/{doc_recno}?" + q, headers={"Accept": "application/json"}
                 )
                 print("document status", status, body[:1500])
 
-    # Candidate deep links
     case_number = cases[0].get("CaseNumber", "")
     encoded_cn = urllib.parse.quote(str(case_number), safe="")
+    base = frontend_base or FRONTEND_CANDIDATES[0]
     candidates = [
-        f"https://webbdiarium.mprt.se/case/{recno}",
-        f"https://webbdiarium.mprt.se/cases/{recno}",
-        f"https://webbdiarium.mprt.se/#/case/{recno}",
-        f"https://webbdiarium.mprt.se/casedetail/{recno}",
-        f"https://webbdiarium.mprt.se/case/{encoded_cn}",
-        f"https://webbdiarium.mediemyndigheten.se/case/{recno}",
-        f"https://webbdiarium.mprt.se/?case={recno}",
-        f"https://webbdiarium.mprt.se/details/{recno}",
-        f"https://webbdiarium.mprt.se/arende/{recno}",
+        urllib.parse.urljoin(base, f"case/{recno}"),
+        urllib.parse.urljoin(base, f"cases/{recno}"),
+        urllib.parse.urljoin(base, f"#/case/{recno}"),
+        urllib.parse.urljoin(base, f"casedetail/{recno}"),
+        urllib.parse.urljoin(base, f"case/{encoded_cn}"),
+        urllib.parse.urljoin(base, f"?case={recno}"),
+        urllib.parse.urljoin(base, f"details/{recno}"),
+        urllib.parse.urljoin(base, f"arende/{recno}"),
+        urllib.parse.urljoin(base, f"casedetails/{recno}"),
+        urllib.parse.urljoin(base, f"Case/{recno}"),
     ]
-    # Add any router path that looks like a case detail
     for p in paths:
         if re.search(r"case|arende|detail|recno", p, re.I):
-            filled = p.replace(":id", str(recno)).replace(":recno", str(recno)).replace(":Recno", str(recno))
-            filled = re.sub(r":[A-Za-z]+", str(recno), filled)
-            candidates.append(urllib.parse.urljoin(FRONTEND, filled.lstrip("/")))
+            filled = re.sub(r":[A-Za-z]+", str(recno), p)
+            candidates.append(urllib.parse.urljoin(base, filled.lstrip("/")))
 
     print("=== candidate urls ===")
     seen = set()
@@ -166,7 +248,6 @@ def main() -> int:
         snippet = body[:200].decode("utf-8", "replace") if isinstance(body, (bytes, bytearray)) else str(body)[:200]
         print(status, url, "->", final, "len", len(body) if isinstance(body, (bytes, bytearray)) else 0, "snip", snippet.replace("\n", " ")[:120])
 
-    # Search JS for URL construction
     for m in re.finditer(r'["\'](/[^"\']*(?:case|Case|detail|Detail)[^"\']*)["\']', js):
         print("js path literal", m.group(1))
     return 0
