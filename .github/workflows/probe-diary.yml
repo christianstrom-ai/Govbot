@@ -7,14 +7,24 @@ on:
     paths:
       - ".github/workflows/probe-diary.yml"
       - "scripts/probe_diary.py"
+      - "scripts/probe_connect.sh"
 
 permissions:
   contents: read
 
 jobs:
-  probe:
-    runs-on: ubuntu-latest
+  connect:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Probe public diary
-        run: python3 scripts/probe_diary.py
+      - name: Connectivity probe
+        if: runner.os != 'Windows'
+        run: bash scripts/probe_connect.sh
+      - name: Connectivity probe (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash scripts/probe_connect.sh
