@@ -1,0 +1,63 @@
+name: Collect Granskning cases
+
+on:
+  schedule:
+    - cron: "30 5 * * 1-5"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/collect-cases.yml"
+      - "scripts/collect_cases.py"
+
+permissions:
+  contents: write
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Reach diary, with Tor fallback
+        run: |
+          set -euo pipefail
+          if curl -4 -fsS --max-time 15 -o /dev/null https://webbdiarium.mprt.se/; then
+            echo "Diary reachable directly"
+            exit 0
+          fi
+          echo "Direct connection failed; starting Tor with Swedish exit nodes"
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tor
+          sudo tee /etc/tor/torrc >/dev/null <<'EOF'
+          SocksPort 9050
+          ExitNodes {se}
+          StrictNodes 1
+          EOF
+          sudo systemctl restart tor
+          for i in $(seq 1 40); do
+            if curl -sS --max-time 8 --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip | grep -q '"IsTor":true'; then
+              echo "DIARY_SOCKS=127.0.0.1:9050" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Tor did not become ready" >&2
+          exit 1
+
+      - name: Collect new cases
+        run: python3 scripts/collect_cases.py
+
+      - name: Commit data if changed
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data
+          if git diff --cached --quiet; then
+            echo "No data changes"
+            exit 0
+          fi
+          git commit -m "Update Granskningsnämnden cases"
+          git pull --rebase origin main
+          git push origin HEAD:main
