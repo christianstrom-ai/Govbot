@@ -10,14 +10,15 @@ on:
       - "scripts/probe_connect.sh"
       - "scripts/probe_warp.sh"
       - "scripts/probe_proxies.sh"
+      - "scripts/probe_tor.sh"
 
 permissions:
   contents: read
 
 jobs:
-  proxies:
+  tor:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe fetch paths to the diary
-        run: bash scripts/probe_proxies.sh
+      - name: Probe diary through Tor
+        run: bash scripts/probe_tor.sh
