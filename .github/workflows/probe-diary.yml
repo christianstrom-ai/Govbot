@@ -8,23 +8,15 @@ on:
       - ".github/workflows/probe-diary.yml"
       - "scripts/probe_diary.py"
       - "scripts/probe_connect.sh"
+      - "scripts/probe_warp.sh"
 
 permissions:
   contents: read
 
 jobs:
-  connect:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest, ubuntu-24.04-arm]
-    runs-on: ${{ matrix.os }}
+  warp:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Connectivity probe
-        if: runner.os != 'Windows'
-        run: bash scripts/probe_connect.sh
-      - name: Connectivity probe (Windows)
-        if: runner.os == 'Windows'
-        shell: bash
-        run: bash scripts/probe_connect.sh
+      - name: Probe diary through Cloudflare WARP
+        run: bash scripts/probe_warp.sh
