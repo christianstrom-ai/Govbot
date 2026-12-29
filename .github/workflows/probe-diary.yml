@@ -6,19 +6,36 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/probe-diary.yml"
-      - "scripts/probe_diary.py"
-      - "scripts/probe_connect.sh"
-      - "scripts/probe_warp.sh"
-      - "scripts/probe_proxies.sh"
+      - "scripts/probe_live.py"
       - "scripts/probe_tor.sh"
 
 permissions:
   contents: read
 
 jobs:
-  tor:
+  live:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Probe diary through Tor
-        run: bash scripts/probe_tor.sh
+      - name: Start Tor with Swedish exits
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y tor
+          sudo tee /etc/tor/torrc >/dev/null <<'EOF'
+          SocksPort 9050
+          ExitNodes {se}
+          StrictNodes 1
+          EOF
+          sudo systemctl restart tor
+          for i in $(seq 1 40); do
+            if curl -sS --max-time 8 --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip | grep -q '"IsTor":true'; then
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "Tor did not become ready" >&2
+          exit 1
+      - name: Probe live diary API through Tor
+        env:
+          DIARY_SOCKS: 127.0.0.1:9050
+        run: python3 scripts/probe_live.py
